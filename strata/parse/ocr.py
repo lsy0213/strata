@@ -16,7 +16,7 @@ from strata.ingest import manifest, source
 from strata.validate.sequence import consistent,choose
 
 
-ALGORITHM = 'auto-header-v10'
+ALGORITHM = 'auto-header-v11'
 
 
 def pdf_pages(path, ocr):
@@ -136,15 +136,18 @@ def stacked_header(im, ocr):
                 left, top = np.min(box, axis=0)
                 right, bottom = np.max(box, axis=0)
                 pitch = (right-left)/2
-                labels.append((label, x+left+pitch/2, x+right-pitch/2,
+                labels.append((label, x+left, x+right,
                                y+(top+bottom)/2, y+bottom, pitch))
-            for label, x1, x2, y1, _, pitch in labels:
-                if label != '深厚' or pitch < 25:
+            for label, left, right, y1, _, _ in labels:
+                if label != '深厚':
                     continue
-                for suffix, u1, u2, y2, bottom, _ in labels:
-                    if (suffix != '度度' or not .4*pitch < y2-y1 < 3*pitch
-                            or max(abs(x1-u1), abs(x2-u2)) > pitch*.25):
+                for suffix, lower_left, lower_right, y2, bottom, pitch in labels:
+                    if (suffix != '度度' or pitch < 25 or not .4*pitch < y2-y1 < 3*pitch
+                            or abs(left-lower_left) > pitch*.5 or right < lower_right-pitch*.5):
                         continue
+                    # The first OCR box can include ink from the adjacent column.
+                    # The two suffix glyphs usually have clear space on either side.
+                    x1,x2 = lower_left+pitch/2,lower_right-pitch/2
                     lines = peaks(im[int(y1):min(h, int(bottom+pitch*4))],
                                   x1-pitch*1.5, x2+pitch*1.5)
                     # A real rule persists through both label rows and the body.
@@ -478,6 +481,8 @@ def main():
         elif path.suffix.lower() in (".jpg",".jpeg"):
             im=cv2.imdecode(np.fromfile(path,np.uint8),0)
             try:
+                if im is None:
+                    raise ValueError('无法解码柱状图原件')
                 data,meta=read_rows(im,ocr,not args.no_retry,templates)
             except ValueError as exc:
                 failures.append(key)

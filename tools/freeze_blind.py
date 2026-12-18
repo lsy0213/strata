@@ -21,7 +21,8 @@ def freeze(cohort):
     stems={f.stem.lower() for f in dp}
     dp=[f for f in dp if re.fullmatch(r'P\d+_\d+',f.stem,re.I) and
         not any(s.startswith(f.stem.lower()+'_') for s in stems)]
-    hp=sorted(f for f in huayang.rglob('*') if f.suffix.lower()=='.jpg' and re.fullmatch(r'ZK\d+-\d+号钻孔柱状图',f.stem,re.I))
+    hp=sorted(f for f in huayang.rglob('*') if f.suffix.lower()=='.jpg'
+              and re.fullmatch(r'[A-Z]+\d+(?:-\d+)?号钻孔柱状图',f.stem,re.I))
     targets=[]
     for mine,pool,count,prefix in [('大湾',dp,3,'BD'),('华阳',hp,2,'BH')]:
         eligible=sorted((f for f in pool if f.resolve() not in known_paths),
