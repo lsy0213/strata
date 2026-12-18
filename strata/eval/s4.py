@@ -13,35 +13,42 @@ def close(a,b):
     return a is not None and b is not None and abs(Decimal(str(a))-Decimal(str(b)))<=Decimal('.01')
 
 
-def score(pred,ref):
+def align(pred,ref):
     # Global monotone alignment. Prefer two hits, then one, then substitution.
-    dp = {(0,0):(0,None)}
+    dp={(0,0):(0,None)}
     for i in range(len(pred)+1):
         for j in range(len(ref)+1):
             if not i+j: continue
-            options = []
+            options=[]
             if i: options.append((dp[i-1,j][0]+2,(i-1,j)))
             if j: options.append((dp[i,j-1][0]+2,(i,j-1)))
             if i*j:
-                hits = sum(map(close,pred[i-1],ref[j-1]))
+                hits=sum(map(close,pred[i-1],ref[j-1]))
                 options.append((dp[i-1,j-1][0]+[3,1,0][hits],(i-1,j-1)))
-            dp[i,j] = min(options)
-    summary = collections.Counter(ref=len(ref),pred=sum(v is not None for pair in pred for v in pair),
-                                  tp=0,missing=0,duplicate=0,extra=0)
-    errors = []
+            dp[i,j]=min(options)
+    i,j=len(pred),len(ref)
+    rows=[]
     while i+j:
-        a,b = dp[i,j][1]
-        hits = 0
-        if a==i: summary['missing']+=1
-        elif b==j:
+        a,b=dp[i,j][1]
+        hits=sum(map(close,pred[a],ref[b])) if a<i and b<j else 0
+        rows.append((a if a<i else None,b if b<j else None,hits))
+        i,j=a,b
+    return rows[::-1]
+
+
+def score(pred,ref):
+    summary=collections.Counter(ref=len(ref),pred=sum(v is not None for pair in pred for v in pair),
+                                 tp=0,missing=0,duplicate=0,extra=0)
+    errors=[]
+    for a,b,hits in align(pred,ref):
+        if a is None: summary['missing']+=1
+        elif b is None:
             summary['extra']+=1
             if any(close(pred[a][0],r[0]) for r in ref): summary['duplicate']+=1
-        else:
-            hits = sum(map(close,pred[a],ref[b]))
-            summary['tp']+=hits
-        if hits<2: errors.append(dict(pred=i if i>a else None,ref=j if j>b else None,hits=hits))
-        i,j=a,b
-    return summary,errors[::-1]
+        else: summary['tp']+=hits
+        if hits<2:
+            errors.append(dict(pred=a+1 if a is not None else None,ref=b+1 if b is not None else None,hits=hits))
+    return summary,errors
 
 
 def report(db):
@@ -49,7 +56,7 @@ def report(db):
     totals = collections.defaultdict(collections.Counter)
     for k in ('B1','H1','B2','B3','H2'):
         f = manifest()[k]
-        rows = [list(json.loads(r[0]).values()) for r in db.execute('SELECT value FROM candidates WHERE k=? ORDER BY id',(k,))]
+        rows = [list(json.loads(r[0]).values()) for r in db.execute("SELECT value FROM latest_candidates WHERE k=? AND kind='分层' ORDER BY id",(k,))]
         target = [r for r in refs if r['id']==k]
         summary,errors = score(rows,[r['value'] for r in target])
         totals[k].update(summary)
@@ -62,14 +69,14 @@ def report(db):
         target = [r for r in refs if r['id']==k]
         kinds = collections.Counter()
         for r in target:
-            x = db.execute('SELECT kind,value FROM candidates WHERE k=? AND loc=?',(k,r['locator'])).fetchone()
+            x = db.execute('SELECT kind,value FROM latest_candidates WHERE k=? AND loc=?',(k,r['locator'])).fetchone()
             if x and json.loads(x[1])==r['value']: kinds[x[0]]+=1
         print(k,sum(kinds.values()),len(target),dict(kinds))
         assert sum(kinds.values())==len(target)
-    assert db.execute("SELECT count(*) FROM candidates WHERE k='TAB01' AND loc LIKE 'INFO!%'").fetchone()[0]==0
-    assert db.execute("SELECT count(*) FROM candidates WHERE k='TAB02' AND issue LIKE '%重复端点%'").fetchone()[0]
-    assert db.execute("SELECT issue FROM candidates WHERE k='C2' AND loc='#D7C12'").fetchone()[0]
-    assert not db.execute("SELECT k,loc FROM candidates GROUP BY k,loc HAVING count(*)>1").fetchall()
+    assert db.execute("SELECT count(*) FROM latest_candidates WHERE k='TAB01' AND loc LIKE 'INFO!%'").fetchone()[0]==0
+    assert db.execute("SELECT count(*) FROM latest_candidates WHERE k='TAB02' AND issue LIKE '%重复端点%'").fetchone()[0]
+    assert db.execute("SELECT issue FROM latest_candidates WHERE k='C2' AND loc='#D7C12'").fetchone()[0]
+    assert not db.execute("SELECT k,version,loc FROM candidates GROUP BY k,version,loc HAVING count(*)>1").fetchall()
     print('jobs, rows, accepted',*[db.execute('SELECT count(*) FROM '+table).fetchone()[0] for table in ['jobs','candidates','accepted']])
 
 
@@ -86,7 +93,7 @@ def recovery():
         def decide(row,value):
             apply_review(db,row,Decision(accept=True,value=value,note='自动化事务测试',checked=True),'test')
         for row,val in [(2,'{"depth":13,"thickness":6.2}'),(1,'{"depth":6.8,"thickness":6.78}'),
-                        (db.execute("SELECT id FROM candidates WHERE k='TAB02' AND issue!=''").fetchone()[0],'0')]:
+                        (db.execute("SELECT id FROM latest_candidates WHERE k='TAB02' AND issue!=''").fetchone()[0],'0')]:
             try: decide(row,val)
             except HTTPException as e: assert e.status_code in (409,422)
             else: raise AssertionError(row)

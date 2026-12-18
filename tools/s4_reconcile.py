@@ -4,49 +4,53 @@ import json, sys
 from decimal import Decimal, InvalidOperation
 from strata.config import OUT
 from strata.store import database
+from strata.eval.s4 import align
 
 
 def reconcile(db):
     db.executescript("""
-    CREATE VIEW IF NOT EXISTS review_feedback AS
-      SELECT c.k,j.sha,j.mine,c.loc,c.kind,c.raw,c.value,c.evidence,c.state,d.*
-      FROM candidates c JOIN jobs j USING(k) JOIN decisions d ON d.id=c.id
-      WHERE j.split='dev';
-    CREATE VIEW IF NOT EXISTS stratum AS
-      SELECT id,mine,sha,k,loc,json_extract(evidence,'$.hole') hole,
-        CAST(substr(loc,2) AS INTEGER) seq,
-        CAST(json_extract(corrected,'$.depth') AS REAL) bottom_m,
-        CAST(json_extract(corrected,'$.thickness') AS REAL) thickness_m,
-        evidence,stamp FROM accepted WHERE kind='分层';
-    CREATE VIEW IF NOT EXISTS drawing_candidates AS
-      SELECT c.id,j.mine,j.sha,c.k,c.loc,c.raw,c.kind,c.issue,c.evidence
-      FROM candidates c JOIN jobs j USING(k)
-      WHERE j.split='dev' AND c.k LIKE 'CAD%' AND c.kind!='图签文字';
     CREATE TABLE IF NOT EXISTS cross_check(
       id INTEGER PRIMARY KEY, depth_loc TEXT, thick_loc TEXT, reason TEXT);
     """)
-    cells = dict(db.execute("SELECT loc,raw FROM candidates WHERE k='TAB01'"))
+    cells = dict(db.execute("SELECT loc,raw FROM latest_candidates WHERE k='TAB01'"))
     if not cells:
         raise ValueError('需先导入开发孔台账')
-    count = bad = 0
+    count=bad=0
+    missing=[]
     with db:
-        for row in db.execute("SELECT id,loc,value,evidence FROM candidates WHERE k LIKE 'IMG%' AND kind='分层'"):
-            # Row position can diverge after a miss. Treat the link only as a lead.
-            i = int(row['loc'][1:])+1
-            hole = json.loads(row['evidence'])['hole']
-            locs = [f'{hole}!{col}{i}' for col in 'CD']
-            vals = json.loads(row['value'])
-            try:
-                reason = '' if all(abs(Decimal(str(vals[field]))-Decimal(cells[loc]))<=Decimal('.01')
-                                   for field,loc in zip(('depth','thickness'),locs)) else '同序行数值差异'
-            except (KeyError,InvalidOperation):
-                reason = '缺格或空值'
-            db.execute('INSERT OR REPLACE INTO cross_check VALUES(?,?,?,?)',(row['id'],*locs,reason))
-            if reason:
-                bad += 1
-                db.execute("""UPDATE candidates SET issue=trim(issue||' 跨表待核 '||?)
-                    WHERE id=? AND instr(issue,'跨表待核')=0 AND state='待复核'""",(' / '.join(locs),row['id']))
-            count += 1
+        keys=db.execute("SELECT DISTINCT k FROM latest_candidates WHERE k LIKE 'IMG%' AND kind='分层'").fetchall()
+        for key, in keys:
+            rows=db.execute("SELECT id,loc,value,evidence FROM latest_candidates WHERE k=? AND kind='分层' ORDER BY id",(key,)).fetchall()
+            hole=json.loads(rows[0]['evidence'])['hole']
+            ref=[]
+            locs=[]
+            for loc,raw in cells.items():
+                if not loc.startswith(hole+'!C'):
+                    continue
+                thick=loc.replace('!C','!D')
+                try:
+                    pair=[float(Decimal(raw)),float(Decimal(cells[thick]))]
+                except (KeyError,InvalidOperation):
+                    continue
+                ref.append(pair);locs.append((loc,thick))
+            order=sorted(range(len(locs)),key=lambda i:int(locs[i][0].rsplit('!C',1)[1]))
+            ref=[ref[i] for i in order];locs=[locs[i] for i in order]
+            pred=[[v.get('depth'),v.get('thickness')] for v in (json.loads(r['value']) for r in rows)]
+            for i,j,hits in align(pred,ref):
+                if i is None:
+                    missing.append(dict(k=key,depth_loc=locs[j][0],thick_loc=locs[j][1]))
+                    continue
+                row=rows[i]
+                links=locs[j] if j is not None else ('','')
+                reason='' if hits==2 else ('辅助台账未匹配' if j is None else '对照数值差异')
+                db.execute('INSERT OR REPLACE INTO cross_check VALUES(?,?,?,?)',(row['id'],*links,reason))
+                if reason:
+                    bad+=1
+                    db.execute("""UPDATE candidates SET issue=trim(issue||' 跨表待核 '||?)
+                      WHERE id=? AND instr(issue,'跨表待核')=0 AND state='待复核'""",(' / '.join(links),row['id']))
+                count+=1
+    (OUT/'dev-comparison-missing.json').write_text(json.dumps(missing,ensure_ascii=False),encoding='utf8')
+    print('unmatched reference rows',len(missing))
     print('dev comparisons and flags',count,bad)
     feedback = list(map(dict,db.execute('SELECT * FROM review_feedback')))
     (OUT/'feedback-dev.json').write_text(json.dumps(feedback,ensure_ascii=False),encoding='utf8')

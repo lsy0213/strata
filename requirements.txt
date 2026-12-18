@@ -7,3 +7,4 @@ openpyxl>=3.1
 ezDXF>=1.3
 PyMuPDF>=1.24
 pywin32>=306; sys_platform == 'win32'
+xlrd>=2.0

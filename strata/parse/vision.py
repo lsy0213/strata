@@ -10,6 +10,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 from strata.config import OUT, ROOT
 from strata.ingest import manifest, source
+from strata.validate.sequence import choose
 
 
 def key():
@@ -21,11 +22,6 @@ def key():
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER,"Environment") as reg:
             return winreg.QueryValueEx(reg,"DEEPSEEK_API_KEY")[0]
     raise ValueError("请在本机配置 DEEPSEEK_API_KEY")
-
-
-def compatible(pair, previous):
-    a,b=pair
-    return previous is not None and a is not None and b is not None and b>0 and abs(Decimal(str(a))-Decimal(str(previous))-Decimal(str(b)))<=Decimal(".01")
 
 
 def local_reader():
@@ -47,11 +43,16 @@ def local_reader():
     return read
 
 
-def run(sample, limit, provider):
+def run(sample, limit, provider, blind=False):
     if OUT==ROOT/"s4":
         raise ValueError("请指定实验输出目录")
     f=manifest()[sample]
-    if f["split"] not in ("dev","val"):
+    if blind:
+        if f['split']!='test' or not f.get('blind'):
+            raise ValueError('不是新冻结盲测样本')
+        if (OUT/(sample+'-vision.json')).exists():
+            raise ValueError('盲测视觉结果已生成，禁止覆盖')
+    elif f["split"] not in ("dev","val"):
         raise ValueError("仅允许开发和验证样本")
     path=OUT/(sample+".json")
     payload=json.loads(path.read_text("utf8"))
@@ -62,46 +63,79 @@ def run(sample, limit, provider):
     else:
         from openai import OpenAI
         client=OpenAI(api_key=key(),base_url="https://api.deepseek.com",max_retries=0,timeout=60)
-    previous=0
-    calls=0
+    calls,reused=0,0
+    checkpoint=OUT/(sample+"-vision-checkpoint.json")
+    progress={"sha":payload["sha"],"algorithm":payload["algorithm"],"provider":provider,"rows":{}}
+    if checkpoint.exists():
+        progress=json.loads(checkpoint.read_text("utf8"))
+        if (progress["sha"],progress["algorithm"],progress["provider"])!=(payload["sha"],payload["algorithm"],provider):
+            raise ValueError("视觉补救检查点版本不符")
     Image.MAX_IMAGE_PIXELS=200_000_000
+    combined=sorted(payload["rows"]+payload.get("meta",{}).get("supplementary",[]),key=lambda row:row["box"][1])
     with Image.open(source(f)) as picture:
         image=ImageOps.exif_transpose(picture)
-        for row in payload["rows"]:
-            values=row["values"]
-            if row.get("issue") and calls<limit:
-                a,y,c,z=row["box"]
-                crop=image.crop((a+3,max(0,y-3),c-3,z+3)).convert("RGB")
-                crop=crop.resize((crop.width*2,crop.height*2))
-                buf=io.BytesIO()
-                crop.save(buf,format="PNG")
-                content=[{"type":"text","text":"从左到右读出这两个地质柱状图数值（累深、层厚，米），只输出 JSON 数组 [数字, 数字]，无法读出用 null，不推算。"},
-                    {"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode()}}]
-                calls+=1
-                try:
-                    if provider=="local":
-                        raw,model_name=read_local(crop)
-                    else:
-                        reply=client.chat.completions.create(model="deepseek-flash",messages=[{"role":"user","content":content}],temperature=0,max_tokens=80,extra_body={"thinking":{"type":"disabled"}})
-                        raw,model_name=(reply.choices[0].message.content or "").strip(),reply.model
-                    row["vision"]={"raw":raw,"model":model_name}
-                    predicted=json.loads(raw)
-                    if isinstance(predicted,list) and len(predicted)==2 and all(isinstance(v,(int,float)) or v is None for v in predicted):
-                        row["vision"]["values"]=predicted
-                        if compatible(predicted,previous):
-                            values=predicted
-                            row["vision"]["accepted"]=True
-                except Exception as exc:
-                    row.setdefault("vision",{})["error"]=type(exc).__name__
-                    print(sample,calls,type(exc).__name__,flush=True)
-                    if not isinstance(exc,json.JSONDecodeError):
-                        break
-                print(sample,calls,row.get("vision",{}).get("accepted",False),flush=True)
-            row["vision_values"]=values
-            previous=values[0]
+        for row in combined:
+            if not row.get("issue"):
+                continue
+            token=",".join(map(str,row["box"]))
+            cached=progress["rows"].get(token)
+            if cached and "values" in cached:
+                row["vision"]=cached
+                reused+=1
+                continue
+            if calls>=limit:
+                continue
+            a,y,c,z=row["box"]
+            crop=image.crop((a+3,max(0,y-3),c-3,z+3)).convert("RGB")
+            crop=crop.resize((crop.width*2,crop.height*2))
+            buf=io.BytesIO()
+            crop.save(buf,format="PNG")
+            content=[{"type":"text","text":"读从左到右的两个数字，单位米。保留图中小数点。只输出 JSON 数组 [数字, 数字]，不要推算，无法读出用 null。"},
+                {"type":"image_url","image_url":{"url":"data:image/png;base64,"+base64.b64encode(buf.getvalue()).decode()}}]
+            calls+=1
+            failure=None
+            try:
+                if provider=="local":
+                    raw,model_name=read_local(crop)
+                else:
+                    reply=client.chat.completions.create(model="deepseek-flash",messages=[{"role":"user","content":content}],temperature=0,max_tokens=80,extra_body={"thinking":{"type":"disabled"}})
+                    raw,model_name=(reply.choices[0].message.content or "").strip(),reply.model
+                row["vision"]={"raw":raw,"model":model_name}
+                cleaned=raw
+                fence=chr(96)*3
+                if cleaned.startswith(fence) and cleaned.endswith(fence):
+                    cleaned="".join(cleaned.splitlines()[1:-1]).strip()
+                predicted=json.loads(cleaned)
+                if not (isinstance(predicted,list) and len(predicted)==2 and all(type(v) in (int,float) or v is None for v in predicted)):
+                    raise ValueError("非数字对")
+                row["vision"]["values"]=predicted
+            except (json.JSONDecodeError,ValueError) as exc:
+                row.setdefault("vision",{})["error"]=type(exc).__name__
+            except Exception as exc:
+                row.setdefault("vision",{})["error"]=type(exc).__name__
+                failure=exc
+            progress["rows"][token]=row["vision"]
+            temp=checkpoint.with_suffix(".tmp")
+            temp.write_text(json.dumps(progress,ensure_ascii=False),encoding="utf8")
+            temp.replace(checkpoint)
+            print(sample,calls,row["vision"].get("error","已读"),flush=True)
+            if failure:
+                break
+    selected=choose(combined,visual=True)
+    payload['rows']=[]
+    unresolved=[]
+    for row,pair in zip(combined,selected):
+        if pair is None:
+            unresolved.append(row)
+            continue
+        row['vision_values']=list(pair)
+        if row.get('vision') and list(pair)!=row['values']:
+            row['vision']['accepted']=True
+        payload['rows'].append(row)
+    payload.setdefault('meta',{})['supplementary']=unresolved
     dest=OUT/(sample+"-vision.json")
     dest.write_text(json.dumps(payload,ensure_ascii=False),encoding="utf8")
-    print(sample,"vision requests",calls,flush=True)
+    print(sample,"vision requests",calls,"cached",reused,flush=True)
 
 
 if __name__=="__main__":
@@ -109,5 +143,6 @@ if __name__=="__main__":
     parser.add_argument("sample")
     parser.add_argument("--limit",type=int,default=20)
     parser.add_argument("--provider",choices=("local","deepseek"),default="local")
+    parser.add_argument("--blind",action="store_true")
     args=parser.parse_args()
-    run(args.sample,args.limit,args.provider)
+    run(args.sample,args.limit,args.provider,args.blind)

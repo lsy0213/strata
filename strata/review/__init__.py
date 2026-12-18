@@ -12,27 +12,29 @@ from strata.ingest import manifest, source
 from strata.validate import Layer
 
 router = APIRouter(prefix='/api/extract')
-DEV = " FROM candidates c JOIN jobs j USING(k) WHERE j.split='dev' AND j.state='ready' "
+DEV = " FROM candidates c JOIN jobs j USING(k,version) WHERE j.split='dev' AND j.state='ready' "
 
 
 def record(db, row_id):
-    row = db.execute('SELECT c.*,j.mine,j.sha'+DEV+'AND c.id=?',(row_id,)).fetchone()
+    row = db.execute('SELECT c.*,j.mine,j.sha,j.algorithm'+DEV+'AND c.id=?',(row_id,)).fetchone()
     if not row:
         raise HTTPException(404,'没有这条开发记录')
     return dict(row)
 
 
 @router.get('')
-def queue(k:str='IMG01', state:str='待复核', kind:str='', q:str='', offset:int=0):
+def queue(k:str='IMG01', state:str='待复核', kind:str='', q:str='', offset:int=0, version:str=''):
     with database() as db:
-        args = (k,state,state,kind,kind,q,q)
-        where = DEV+"""AND k=? AND (?='' OR c.state=?) AND (?='' OR kind=?)
+        versions=[dict(r) for r in db.execute("SELECT version,algorithm FROM jobs WHERE k=? AND split='dev' AND state='ready' ORDER BY rowid DESC",(k,))]
+        active=version or (versions[0]['version'] if versions else '')
+        args = (k,active,state,state,kind,kind,q,q)
+        where = DEV+"""AND k=? AND c.version=? AND (?='' OR c.state=?) AND (?='' OR kind=?)
            AND (instr(loc,?) OR instr(raw,?))"""
         rows = db.execute('SELECT id,loc,kind,substr(raw,1,60) raw,issue,c.state'+where+
                           " ORDER BY (issue!='') DESC,id LIMIT 40 OFFSET ?",(*args,max(0,offset)))
         return dict(rows=list(map(dict,rows)),total=db.execute('SELECT count(*)'+where,args).fetchone()[0],
-                    files=[r[0] for r in db.execute("SELECT k FROM jobs WHERE split='dev' AND state='ready' ORDER BY k")],
-                    kinds=[r[0] for r in db.execute('SELECT DISTINCT kind'+DEV+'AND k=?',(k,))])
+                    files=[r[0] for r in db.execute("SELECT DISTINCT k FROM jobs WHERE split='dev' AND state='ready' ORDER BY k")],
+                    kinds=[r[0] for r in db.execute('SELECT DISTINCT kind'+DEV+'AND k=? AND c.version=?',(k,active))],versions=versions,version=active)
 
 
 @router.get('/{row_id}')
@@ -49,7 +51,7 @@ def detail(row_id:int):
             items = db.execute("""SELECT id,loc,raw,evidence,
               (json_extract(evidence,'$.xy[0]')-?)*(json_extract(evidence,'$.xy[0]')-?)+
               (json_extract(evidence,'$.xy[1]')-?)*(json_extract(evidence,'$.xy[1]')-?) dist
-              FROM candidates WHERE k=? ORDER BY dist LIMIT 55""",(x,x,y,y,row['k']))
+              FROM candidates WHERE k=? AND version=? AND json_type(evidence,'$.xy')='array' ORDER BY dist LIMIT 55""",(x,x,y,y,row['k'],row['version']))
             row['scene'] = [dict(id=r['id'],loc=r['loc'],raw=r['raw'],**json.loads(r['evidence'])) for r in items]
         return row
 
@@ -58,7 +60,7 @@ def detail(row_id:int):
 def crop(row_id:int):
     with database() as db:
         row = record(db,row_id)
-    if row['kind']!='分层': raise HTTPException(404)
+    if row['kind'] not in ('分层','疑似漏层'): raise HTTPException(404)
     f = manifest()[row['k']]
     if f['sha256']!=row['sha']: raise HTTPException(409,'版本变化')
     a,b,c,d = json.loads(row['evidence'])['box']
@@ -95,7 +97,7 @@ def apply_review(db,row_id,decision,reviewer):
                 i = int(row['loc'][1:])
                 prev = Decimal(0)
                 if i>1:
-                    r = db.execute('SELECT corrected FROM accepted WHERE k=? AND loc=?',(row['k'],f'L{i-1}')).fetchone()
+                    r = db.execute('SELECT corrected FROM accepted WHERE k=? AND version=? AND loc=?',(row['k'],row['version'],f'L{i-1}')).fetchone()
                     if not r: raise HTTPException(409,'先核准上一层，再校验连续性')
                     prev = Layer.model_validate_json(r[0]).depth
                 if abs(layer.depth-prev-layer.thickness)>Decimal('.01'):

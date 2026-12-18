@@ -7,9 +7,16 @@ const assert=require("node:assert/strict")
   const errors=[]
   p.on("pageerror",e=>errors.push(e.message))
   p.setDefaultTimeout(12000)
-  await p.goto("http://127.0.0.1:8771/")
+  await p.goto(process.env.STRATA_TEST_URL||"http://127.0.0.1:8771/")
   await p.waitForFunction(()=>document.querySelector(".extract img")?.naturalWidth>100)
   assert.ok(await p.getByText("采纳入库").isDisabled())
+  const version=p.getByLabel("算法版本",{exact:true})
+  if(await version.locator("option").count()>2){
+    await version.selectOption({index:2})
+    await p.waitForFunction(()=>document.querySelector(".extract img")?.naturalWidth>100)
+    await version.selectOption("")
+    await p.waitForFunction(()=>document.querySelector(".extract img")?.naturalWidth>100)
+  }
   const sample=p.getByLabel("样本",{exact:true})
   await sample.selectOption("CAD01")
   const svg=p.locator("svg.drawing")

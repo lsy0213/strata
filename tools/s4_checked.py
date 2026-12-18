@@ -59,7 +59,7 @@ def evaluate(packet):
     with database() as db:
         for k,rows in refs.items():
             f = manifest()[k]
-            data = db.execute('SELECT c.value FROM candidates c JOIN jobs j USING(k) WHERE k=? AND j.sha=? ORDER BY c.id',(k,f['sha256']))
+            data = db.execute("SELECT c.value FROM candidates c JOIN latest_jobs j USING(k,version) WHERE k=? AND j.sha=? AND c.kind='分层' ORDER BY c.id",(k,f['sha256']))
             pred = [[v['depth'],v['thickness']] for v in (json.loads(x[0]) for x in data)]
             counts,errors = score(pred,rows)
             total[k].update(counts)

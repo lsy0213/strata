@@ -4,9 +4,9 @@ import "./styles/extraction.css"
 
 type Row={id:number,loc:string,raw:string,state:string,kind:string,issue:string}
 type Entity={id:number,loc:string,raw:string,xy:number[],radius?:number,points?:number[][],angle?:number}
-type Item=Row & {k:string,mine:string,sha:string,value:string,scene?:Entity[],review?:{corrected:string,note:string,reviewer:string},
+type Item=Row & {k:string,mine:string,sha:string,version:string,algorithm:string,value:string,scene?:Entity[],review?:{corrected:string,note:string,reviewer:string},
  meta:{box?:number[],row?:string[],col?:number,header?:string[],confidence?:number,hole?:string,xy?:number[],layer?:string}}
-type Page={files:string[],kinds:string[],rows:Row[],total:number}
+type Page={files:string[],kinds:string[],rows:Row[],total:number,versions:{version:string,algorithm:string}[],version:string}
 const api="/api/extract"
 async function get(url:string,opts?:RequestInit){
  const r=await fetch(url,opts)
@@ -63,7 +63,7 @@ function Form({item,refresh}:{item:Item,refresh:()=>void}){
   }catch(e){setError(String(e))}finally{setBusy(false)}
  }
  return <section className="mine-panel">
-   <small>{item.mine} · {item.kind} · {item.state}</small>
+   <small>{item.mine} · {item.kind} · {item.state} · {item.algorithm}</small>
    <h3>{item.issue||"核对原始读数"}</h3>
    <pre>{item.raw}</pre>
    {item.review?<><b>{item.review.reviewer}</b><p>{item.review.note}</p><pre>{item.review.corrected}</pre></>:
@@ -78,16 +78,17 @@ function Form({item,refresh}:{item:Item,refresh:()=>void}){
 
 export default function Extraction(){
  const [k,file]=useState("IMG01"),[kind,filter]=useState(""),[state,status]=useState("待复核"),[q,search]=useState("")
+ const [version,setVersion]=useState("")
  const [offset,move]=useState(0),[id,pick]=useState(0),[rev,refresh]=useState(0)
  const [page,list]=useState<Page>(),[item,show]=useState<Item>(),[error,say]=useState("")
  useEffect(()=>{
   let active=true
   say("");show(undefined);list(undefined);pick(0)
-  get(api+"?"+new URLSearchParams({k,kind,state,q,offset:String(offset)})).then(data=>{
+  get(api+"?"+new URLSearchParams({k,kind,state,q,version,offset:String(offset)})).then(data=>{
    if(active){list(data);pick(data.rows[0]?.id||0)}
   }).catch(e=>{if(active)say(String(e))})
   return ()=>{active=false}
- },[k,kind,state,q,offset,rev])
+ },[k,kind,state,q,version,offset,rev])
  useEffect(()=>{
   let active=true
   show(undefined)
@@ -99,7 +100,8 @@ export default function Extraction(){
   <h1>资料复核工作台</h1>
   <p>本机开发样本 · 优先显示异常项。原始读数始终保留，已处理的记录可按状态回查。</p>
   <div className="learn-row">
-   <select aria-label="样本" value={k} onChange={e=>{file(e.target.value);filter("");search("");move(0)}}>{(page?.files||[k]).map(x=><option key={x}>{x}</option>)}</select>
+   <select aria-label="样本" value={k} onChange={e=>{file(e.target.value);setVersion("");filter("");search("");move(0)}}>{(page?.files||[k]).map(x=><option key={x}>{x}</option>)}</select>
+   <select aria-label="算法版本" value={version} onChange={e=>{setVersion(e.target.value);filter("");move(0)}}><option value="">最新版本</option>{page?.versions.map(v=><option key={v.version} value={v.version}>{v.algorithm} · {v.version.split(":").at(-1)}</option>)}</select>
    <select aria-label="类型" value={kind} onChange={e=>{filter(e.target.value);move(0)}}><option value="">全部类型</option>{page?.kinds.map(x=><option key={x}>{x}</option>)}</select>
    <select aria-label="状态" value={state} onChange={e=>{status(e.target.value);move(0)}}><option value="">全部状态</option>{["待复核","已采纳","已退回"].map(x=><option key={x}>{x}</option>)}</select>
    <input placeholder="定位符或原值" value={q} onChange={e=>{search(e.target.value);move(0)}}/>
