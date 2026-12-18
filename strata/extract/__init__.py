@@ -38,8 +38,9 @@ def ingest(db,f,interrupt=False):
 def main():
     parser = argparse.ArgumentParser(description="导入白名单资料")
     parser.add_argument("splits", choices=["dev", "val", "test"], nargs="+")
+    parser.add_argument('--samples', nargs='+', help='仅导入指定白名单编号')
     args = parser.parse_args()
     with database() as db:
         for k, f in manifest().items():
-            if f["split"] in args.splits:
+            if f["split"] in args.splits and (not args.samples or k in args.samples):
                 print(k, ingest(db, f), flush=True)

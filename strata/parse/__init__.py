@@ -101,19 +101,33 @@ def cad(path):
 
 def layers(f,path):
     k = f['id']
-    if k.startswith('IMG'):
+    payload_path = OUT/(k+'.json')
+    payload = load(payload_path) if payload_path.exists() else None
+    algorithm = payload.get('algorithm') if payload else None
+    if (OUT/(k+'-failed.json')).exists():
+        raise ValueError('本次自动识图失败，请先核查表头')
+    if k.startswith('IMG') and not algorithm:
         data = []
         for r in load(S0/('enhanced-'+k+'-layers.json')):
             x,y = zip(*r['box'])
             data.append(dict(raw=r['text'],values=[r['depth'],r['thickness']],q=r['confidence'],
                 box=[int(min(x)),int(min(y))+r['tile'],int(max(x)),int(max(y))+r['tile']]))
     else:
-        payload = load(OUT/(k+'.json'))
+        if payload is None:
+            raise ValueError('缺少本次识图输出')
         if payload['sha']!=f['sha256']: raise ValueError(k)
         data = payload['rows']
+        vision_path=OUT/(k+'-vision.json')
+        if algorithm and vision_path.exists():
+            vision=load(vision_path)
+            if vision['sha']!=payload['sha'] or vision['algorithm']!=algorithm:
+                raise ValueError('视觉补救和识图版本不一致')
+            if [r['box'] for r in vision['rows']]!=[r['box'] for r in data]:
+                raise ValueError('视觉补救和原始识图位置不一致')
+            data=vision['rows']
     previous = Decimal(0)
     for i,r in enumerate(data,1):
-        value = dict(zip(('depth','thickness'),r['values']))
+        value = dict(zip(('depth','thickness'),r.get('vision_values',r['values'])))
         issue = ''
         try:
             row = Layer(**value)
@@ -125,7 +139,11 @@ def layers(f,path):
             issue = '缺值或数值异常'
         if r['q']<.9 or k=='IMG03':
             issue += ' 低置信度或浅色格'
-        yield f'L{i}','分层',str(r['raw']),value,dict(box=r['box'],confidence=r['q'],hole=path.stem,unit='m'),issue.strip()
+        evidence = dict(box=r['box'],confidence=r['q'],hole=path.stem,unit='m')
+        if algorithm:
+            evidence.update(algorithm=algorithm,initial=r.get('initial'),retry=r.get('retry'),vision=r.get('vision'))
+            issue += ' '+r.get('gap_warning','')
+        yield f'L{i}','分层',str(r['raw']),value,evidence,issue.strip()
 
 
 def parse(f):
