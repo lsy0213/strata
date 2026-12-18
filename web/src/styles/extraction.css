@@ -1,0 +1,12 @@
+.extract{max-width:1180px;overflow-wrap:anywhere}
+.extract .review-grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:16px}
+.extract img,.extract textarea,.extract svg{width:100%}
+.extract textarea{min-height:90px;box-sizing:border-box;color:inherit;font:inherit;padding:10px;background:var(--sunken);border-radius:10px;border:1px solid var(--line)}
+.extract input,.extract select,.extract label{max-width:100%;box-sizing:border-box}
+.extract .drawing{color:var(--ink);background:var(--sunken);border-radius:14px}
+.extract .drawing g{cursor:pointer}
+.extract .drawing g:hover,.extract .drawing .active{color:#dc6921}
+.extract .cells{max-height:430px;overflow:auto}
+.extract .cells>div{border-bottom:1px solid var(--line);padding:8px}
+.extract .chosen{background:var(--accent-pale);border-left:4px solid var(--accent)}
+@media(max-width:850px){.extract .review-grid{display:block}}

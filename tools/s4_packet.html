@@ -1,0 +1,74 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>整图参考复核 · 私人离线</title>
+<style>
+body{margin:0;display:grid;grid-template-columns:minmax(400px,1fr) 390px;color:#163649;background:#f5f8f9;font:16px/1.55 system-ui}
+main{height:100vh;overflow:auto;background:#253642}aside{padding:20px;height:100vh;overflow:auto;box-sizing:border-box}
+canvas{width:100%;cursor:crosshair}input,button,select{padding:7px;margin:4px 0;font-size:16px;max-width:100%;box-sizing:border-box}
+button{color:white;background:#14655f;border:0;border-radius:6px;cursor:pointer}small{color:#526b78}
+</style>
+<main><canvas></canvas></main><aside>
+<h2>整图参考复核</h2><small>只读原图与辅助表，未显示模型预测。依次点数字对的左上角和右下角。核对数值后保存。漏标用“新增”，按框的纵坐标确定层序。</small>
+<p><select id="file"></select> <select id="row"></select></p>
+<p id="ref"></p><p id="box"></p>
+<label>累深 m <input id="depth" type="number" step=".01"></label><br>
+<label>层厚 m <input id="thick" type="number" step=".01"></label><br>
+<input id="person" placeholder="复核人"><input id="note" placeholder="差异原因或疑点">
+<p><button id="save">确认并下一条</button> <button id="flag">存疑</button> <button id="add">新增漏标</button></p>
+<p id="progress"></p><button id="download">导出复核记录 JSON</button>
+<p><small>草稿仅留在当前浏览器。换浏览器前请导出，在此恢复。导出不会更改 S1 冻结文件。</small></p><input id="restore" type="file" accept=".json">
+</aside>
+<script>
+const data=/*records*/, key='audit-/*version*/'
+const $=id=>document.getElementById(id),canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
+let saved=JSON.parse(localStorage.getItem(key)||'{}'),img,points=[],rows
+const file=$('file'),row=$('row'),current=()=>file.value+'-'+row.value
+for(const k of Object.keys(data))file.add(new Option(k,k))
+function draw(){
+ if(!img.naturalWidth)return
+ ctx.drawImage(img,0,0)
+ const x0=data[file.value].left
+ for(const [id,r] of Object.entries(saved))if(r.k===file.value&&r.box.length===4){
+  const [a,b,c,d]=r.box
+  ctx.strokeStyle=r.status==='确认'?'teal':'orange';ctx.lineWidth=2;ctx.strokeRect(a-x0,b,c-a,d-b)
+ }
+ ctx.fillStyle='#bd331c'
+ if(points.length===2)ctx.fillRect(points[0]-x0,points[1],7,7)
+ if(points.length===4){ctx.strokeStyle='#bd331c';ctx.lineWidth=3;ctx.strokeRect(points[0]-x0,points[1],points[2]-points[0],points[3]-points[1])}
+ $('box').textContent='原图像素框 '+points.join(', ')
+}
+function choose(){
+ const r=rows[+row.value],s=saved[current()]
+ points=s?.box||[]
+ $('ref').textContent=r.locator+' · '+r.status+' · '+r.value.join(' / ')
+ $('depth').value=s?.depth??r.value[0];$('thick').value=s?.thick??r.value[1]
+ $('note').value=s?.note||''
+ $('progress').textContent='当前图已确认 '+rows.filter((_,i)=>saved[file.value+'-'+i]?.status==='确认').length+' / '+rows.length
+ draw()
+}
+function init(){
+ rows=data[file.value].rows.slice()
+ for(const r of Object.values(saved))if(r.k===file.value)while(rows.length<=r.i)rows.push({locator:'新增',status:'待核',value:['','']})
+ row.replaceChildren(...rows.map((r,i)=>new Option('第 '+(i+1)+' 条',i)))
+ img=new Image()
+ img.onload=()=>{canvas.width=img.width;canvas.height=img.height;document.querySelector('main').scrollTop=0;choose()}
+ img.src=file.value+'.png'
+}
+canvas.onclick=e=>{
+ if(points.length>=4)points=[]
+ points=points.concat(data[file.value].left+Math.round(e.offsetX*canvas.width/canvas.clientWidth),Math.round(e.offsetY*canvas.height/canvas.clientHeight))
+ draw()
+}
+function save(status){
+ const k=file.value,i=+row.value,depth=$('depth').value,thick=$('thick').value,person=$('person').value.trim(),note=$('note').value.trim()
+ if(!person)return alert('请填写复核人')
+ if(status==='确认'&&(!(depth>0&&thick>0)||points.length!==4||points[0]>=points[2]||points[1]>=points[3]))return alert('请检查原框和数值')
+ if(status==='存疑'&&!note)return alert('请记录疑点')
+ saved[current()]={k,i,depth,thick,person,note,box:points,status,sha:data[k].sha,locator:rows[i].locator,time:new Date().toISOString()}
+ localStorage.setItem(key,JSON.stringify(saved))
+ row.value=Math.min(i+1,rows.length-1);choose()
+}
+$('save').onclick=()=>save('确认');$('flag').onclick=()=>save('存疑')
+$('add').onclick=()=>{rows.push({locator:'新增',status:'待核',value:['','']});row.add(new Option('新增 '+rows.length,rows.length-1));row.value=rows.length-1;choose()}
+$('download').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({key,saved},null,2)]));a.download='review.json';a.click()}
+$('restore').onchange=async e=>{const r=JSON.parse(await e.target.files[0].text());if(r.key!==key)return alert('版本不符');if(confirm('用导出记录替换当前草稿？')){saved=r.saved;localStorage.setItem(key,JSON.stringify(saved));init()}}
+file.onchange=init;row.onchange=choose;init()
+</script></html>
