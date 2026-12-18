@@ -68,5 +68,6 @@ S1 和 S4 历史评测仅用于复核既有结果，不代表新算法的正式�
 
 - 综合开发库为 agent-lab-local/s4-process-dev-v2/mine.sqlite，扩展清单为同目录 intake.json。
 - 七图最终输出在 agent-lab-local/s4-auto-header-v9-final；五张开发图参考 F1 98.99%，两张验证图参考 F1 97.72%。开发图尚有两处漏层，保留待核证据。
-- 新冻结图及复核包位于 agent-lab-local/s1-blind-v2。先独立核对原图签认，再通过 tools.score_blind 对首次保留输出评分。验收目录另有 CAD 36 项、独立图框及 PDF 15 点签认表。
+- 当前整图签认包为 [s1-blind-v3/annotation/index.html](../agent-lab-local/s1-blind-v3/annotation/index.html)。打开后逐层核对原图和框选数字，倒置原图可在页面旋转。每张图完成后点击“整图签认”，最后导出 JSON。
+- 首轮 v2 的预测保留在 agent-lab-local/s4-blind-v2-first。原验收目录中的 CAD 36 项、独立图框及 PDF 15 点签认表仍用于各自验收。
 - 现阶段扫描柱状图主要抽取累深和层厚；CAD 素描已提取岩性、描述、厚度和产状等候选，实际单位、坐标系及几何关联仍须核查。

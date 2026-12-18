@@ -297,6 +297,14 @@ def cad(path):
         elif 'field' in meta:
             kind,issue='素描'+meta['field'],'表头与列归属待核'
         yield loc,kind,text,text,meta,issue
+def source_box(box, metadata):
+    if box is None or metadata.get('rotation') != 180:
+        return box
+    a,b,c,d = box
+    width,height = metadata['image_size']
+    return [width-c,height-d,width-a,height-b]
+
+
 def layers(f,path):
     k = f['id']
     payload_path = OUT/(k+'.json')
@@ -328,6 +336,7 @@ def layers(f,path):
             if not primary_boxes<=selected|dismissed<=allowed or len(selected)!=len(visual['rows']):
                 raise ValueError('视觉补救和原始识图位置不一致')
             data=visual['rows']
+    metadata = (visual or payload or {}).get('meta',{})
     previous = Decimal(0)
     for i,r in enumerate(data,1):
         value = dict(zip(('depth','thickness'),r.get('vision_values',r['values'])))
@@ -342,16 +351,19 @@ def layers(f,path):
             issue = '缺值或数值异常'
         if r['q']<.9 or k=='IMG03':
             issue += ' 低置信度或浅色格'
-        evidence = dict(box=r['box'],confidence=r['q'],hole=path.stem,unit='m')
+        evidence = dict(box=source_box(r['box'],metadata),confidence=r['q'],hole=path.stem,unit='m')
         if algorithm:
-            evidence.update(algorithm=algorithm,initial=r.get('initial'),retry=r.get('retry'),alternate=r.get('alternate'),vision=r.get('vision'),local_refine=r.get('local_refine'),refine_box=r.get('refine_box'))
+            evidence.update(algorithm=algorithm,initial=r.get('initial'),retry=r.get('retry'),alternate=r.get('alternate'),vision=r.get('vision'),local_refine=r.get('local_refine'),refine_box=source_box(r.get('refine_box'),metadata))
+            if metadata.get('rotation'):
+                evidence['rotation']=metadata['rotation']
             issue += ' '+r.get('gap_warning','')
         yield f'L{i}','分层',str(r['raw']),value,evidence,issue.strip()
     if algorithm:
-        metadata=(visual or payload).get('meta',{})
         unresolved=metadata.get('supplementary',[])+metadata.get('dismissed',[])
         for i,r in enumerate(unresolved,1):
-            meta=dict(box=r['box'],confidence=r['q'],hole=path.stem,unit='m',algorithm=algorithm,initial=r.get('initial'),vision=r.get('vision'))
+            meta=dict(box=source_box(r['box'],metadata),confidence=r['q'],hole=path.stem,unit='m',algorithm=algorithm,initial=r.get('initial'),vision=r.get('vision'))
+            if metadata.get('rotation'):
+                meta['rotation']=metadata['rotation']
             yield f'S{i}','疑似漏层',str(r['raw']),dict(zip(('depth','thickness'),r['values'])),meta,r.get('dismissed_reason','横向分隔线提示可能漏层，待人工复核')
 
 

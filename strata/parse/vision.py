@@ -74,6 +74,8 @@ def run(sample, limit, provider, blind=False):
     combined=sorted(payload["rows"]+payload.get("meta",{}).get("supplementary",[]),key=lambda row:row["box"][1])
     with Image.open(source(f)) as picture:
         image=ImageOps.exif_transpose(picture)
+        if payload.get('meta',{}).get('rotation') == 180:
+            image=image.transpose(Image.Transpose.ROTATE_180)
         for row in combined:
             if not row.get("issue"):
                 continue

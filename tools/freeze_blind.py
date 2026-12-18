@@ -1,5 +1,6 @@
 """Select a new independent whole-image test cohort by filenames and hashes only."""
 import hashlib
+import argparse
 import json
 import re
 from datetime import datetime
@@ -8,8 +9,10 @@ from strata.config import ROOT,S1
 from strata.ingest import load,digest
 
 
-def freeze():
+def freeze(cohort):
     old=load(S1/'manifest.json')
+    for prior in ROOT.glob('s1-blind-*/manifest.json'):
+        old.extend(load(prior))
     known_paths={Path(r['path']).resolve() for r in old}
     known_hashes={r['sha256'] for r in old}
     dawan=Path(next(r['path'] for r in old if r['id']=='B1')).parent
@@ -22,7 +25,7 @@ def freeze():
     targets=[]
     for mine,pool,count,prefix in [('大湾',dp,3,'BD'),('华阳',hp,2,'BH')]:
         eligible=sorted((f for f in pool if f.resolve() not in known_paths),
-                        key=lambda f:hashlib.sha256(('strata-blind-v2-2026-12-18:'+f.name).encode()).hexdigest())
+                        key=lambda f:hashlib.sha256(('strata-blind-'+cohort+'-2026-12-18:'+f.name).encode()).hexdigest())
         for f in eligible:
             sha=digest(f)
             if sha in known_hashes:
@@ -35,7 +38,7 @@ def freeze():
                 break
         if sum(r['mine']==mine for r in targets)!=count:
             raise ValueError(f'{mine} 独立样本不足')
-    folder=ROOT/'s1-blind-v2'
+    folder=ROOT/('s1-blind-'+cohort)
     folder.mkdir(exist_ok=True)
     file=folder/'manifest.json'
     if file.exists():
@@ -47,4 +50,6 @@ def freeze():
 
 
 if __name__=='__main__':
-    freeze()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--cohort',default='v2')
+    freeze(parser.parse_args().cohort)

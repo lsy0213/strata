@@ -29,6 +29,8 @@ def refine(sample,blind=False):
             backup.write_bytes(vision.read_bytes())
     combined=sorted(payload['rows']+payload['meta'].get('supplementary',[]),key=lambda r:r['box'][1])
     image=cv2.imdecode(np.fromfile(source(f),np.uint8),0)
+    if payload['meta'].get('rotation') == 180:
+        image=cv2.rotate(image,cv2.ROTATE_180)
     ocr=RapidOCR(intra_op_num_threads=3,inter_op_num_threads=1)
     for row in combined:
         row['ocr_before_refine']=row['values']

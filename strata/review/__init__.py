@@ -63,9 +63,12 @@ def crop(row_id:int):
     if row['kind'] not in ('分层','疑似漏层'): raise HTTPException(404)
     f = manifest()[row['k']]
     if f['sha256']!=row['sha']: raise HTTPException(409,'版本变化')
-    a,b,c,d = json.loads(row['evidence'])['box']
+    evidence = json.loads(row['evidence'])
+    a,b,c,d = evidence['box']
     with Image.open(source(f)) as im:
         pic = ImageOps.exif_transpose(im).crop((a-210,b-155,c+210,d+155)).convert('RGB')
+    if evidence.get('rotation') == 180:
+        pic = pic.transpose(Image.Transpose.ROTATE_180)
     ImageDraw.Draw(pic).rectangle((206,151,214+c-a,159+d-b),outline='#cb3416',width=3)
     buf = io.BytesIO()
     pic.save(buf,'PNG')

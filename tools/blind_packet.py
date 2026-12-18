@@ -1,5 +1,6 @@
 """Prepare private offline references. No predicted numbers are used."""
 import json
+import argparse
 import shutil
 from pathlib import Path
 from PIL import Image
@@ -8,8 +9,8 @@ from strata.config import ROOT,S1
 from strata.ingest import load,digest
 
 
-def prepare():
-    folder=ROOT/'s1-blind-v2'
+def prepare(cohort):
+    folder=ROOT/('s1-blind-'+cohort)
     manifest=folder/'manifest.json'
     sha=digest(manifest)
     if load(folder/'freeze.json')['manifest_sha256']!=sha:
@@ -43,9 +44,12 @@ def prepare():
     finally:
         book.close()
     template=Path(__file__).with_suffix('.html').read_text('utf8')
-    (dest/'index.html').write_text(template.replace('/*DATA*/',json.dumps(data,ensure_ascii=False)).replace('/*SHA*/',sha),encoding='utf8')
+    page=template.replace('/*DATA*/',json.dumps(data,ensure_ascii=False)).replace('/*SHA*/',sha)
+    (dest/'index.html').write_text(page.replace('/*COHORT*/',cohort),encoding='utf8')
     print('独立复核包',len(data),'份',flush=True)
 
 
 if __name__=='__main__':
-    prepare()
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--cohort',default='v2')
+    prepare(parser.parse_args().cohort)

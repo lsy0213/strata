@@ -9,6 +9,7 @@
 <p>逐层回查原图，点击数字对左上角及右下角。表格对照值需确认，空白项需手填。完成整张图后点击整图签认。</p>
 <label>样本 <select id="file"></select></label>
 <label>缩放 <input id="zoom" type="range" min=".25" max="1.5" step=".05" value=".6"><span id="scale"></span></label>
+<button id="rotate" class="secondary">旋转原图 180°</button>
 <label>编号 <select id="row"></select></label>
 <p id="ref"></p><p id="box" class="status"></p>
 <label>累深 m <input id="depth" type="number" step=".01"></label>
@@ -21,22 +22,25 @@
 <p>草稿保存于本机浏览器。导出后可再导入继续。</p><input id="restore" type="file" accept=".json">
 </aside>
 <script>
-const source=/*DATA*/, seal="/*SHA*/", key="strata-blind-"+seal, $=id=>document.getElementById(id);
+const source=/*DATA*/, seal="/*SHA*/", cohort="/*COHORT*/", key="strata-blind-"+seal, $=id=>document.getElementById(id);
 let state=JSON.parse(localStorage.getItem(key)||"{}"), box=[];
 for(const [k,v] of Object.entries(source)){ $("file").add(new Option(k+" · "+v.mine+" · "+v.name,k)); if(!state[k]) state[k]={rows:(v.proxy.length?v.proxy:[["",""]]).map((r,i)=>({depth:r[0],thickness:r[1],proxy:v.proxy.length>i,status:"待确认",box:[]})),complete:false,reviewer:""}; }
 const current=()=>$("file").value, sheet=()=>state[current()], row=()=>sheet().rows[+$("row").value], save=()=>localStorage.setItem(key,JSON.stringify(state));
-function draw(){const v=source[current()];$("overlay").replaceChildren();for(const [i,r] of sheet().rows.entries()){let b=i===+$("row").value?box:r.box;if(b.length!==4)continue;let el=document.createElement("div");el.className="box"+(i===+$("row").value?" active":"");el.style.cssText="left:"+100*b[0]/v.w+"%;top:"+100*b[1]/v.h+"%;width:"+100*(b[2]-b[0])/v.w+"%;height:"+100*(b[3]-b[1])/v.h+"%";$("overlay").append(el)}$("box").textContent=box.length?"原框 "+box.join(", "):"请点击数字对左上及右下"};
+function displayBox(b){const {w,h}=source[current()];return sheet().rotation===180&&b.length===4?[w-b[2],h-b[3],w-b[0],h-b[1]]:b.slice()}
+function draw(){const v=source[current()];$("overlay").replaceChildren();for(const [i,r] of sheet().rows.entries()){let b=i===+$("row").value?box:displayBox(r.box);if(b.length!==4)continue;let el=document.createElement("div");el.className="box"+(i===+$("row").value?" active":"");el.style.cssText="left:"+100*b[0]/v.w+"%;top:"+100*b[1]/v.h+"%;width:"+100*(b[2]-b[0])/v.w+"%;height:"+100*(b[3]-b[1])/v.h+"%";$("overlay").append(el)}$("box").textContent=box.length===4?"原框 "+displayBox(box).join(", "):"请点击数字对左上及右下"};
 function loadRows(i=0){$("row").replaceChildren(...sheet().rows.map((r,j)=>new Option("第 "+(j+1)+" 层 · "+r.status,j)));$("row").value=Math.max(0,Math.min(i,sheet().rows.length-1));choose()}
-function choose(){const r=row();box=r.box.slice();$("depth").value=r.depth;$("thick").value=r.thickness;$("note").value=r.note||"";$("ref").textContent=r.proxy?"辅助台账参考，需逐项核对原图":"原图独立标注";$("progress").textContent=sheet().rows.filter(r=>r.status==="确认").length+" 层已确认 · "+sheet().rows.filter(r=>r.status==="待确认").length+" 项待确认 · "+(sheet().complete?"已整图签认":"未整图签认");draw()}
+function choose(){const r=row();box=displayBox(r.box);$("depth").value=r.depth;$("thick").value=r.thickness;$("note").value=r.note||"";$("ref").textContent=r.proxy?"辅助台账参考，需逐项核对原图":"原图独立标注";$("progress").textContent=sheet().rows.filter(r=>r.status==="确认").length+" 层已确认 · "+sheet().rows.filter(r=>r.status==="待确认").length+" 项待确认 · "+(sheet().complete?"已整图签认":"未整图签认");draw()}
 function zoom(){const v=source[current()];$("image").style.width=v.w*+$("zoom").value+"px";$("scale").textContent=Math.round(+$("zoom").value*100)+"%"}
-function init(){zoom();$("image").src=current()+".jpg";$("reviewer").value=sheet().reviewer||$("reviewer").value;loadRows();document.querySelector("main").scrollTo(0,0)}
+function orient(){$("image").style.transform=sheet().rotation===180?"rotate(180deg)":""}
+function init(){zoom();orient();$("image").src=current()+".jpg";$("reviewer").value=sheet().reviewer||$("reviewer").value;loadRows();document.querySelector("main").scrollTo(0,0)}
+$("rotate").onclick=()=>{sheet().rotation=sheet().rotation===180?0:180;sheet().complete=false;save();orient();choose()};
 $("image").onclick=e=>{const b=e.target.getBoundingClientRect(),v=source[current()];if(box.length>=4)box=[];box.push(Math.round((e.clientX-b.left)*v.w/b.width),Math.round((e.clientY-b.top)*v.h/b.height));draw()};
 $("zoom").oninput=zoom;$("file").onchange=init;$("row").onchange=choose;
-$("confirm").onclick=()=>{const d=+$("depth").value,t=+$("thick").value,n=$("reviewer").value.trim(),v=source[current()];if(!n||!(d>0&&t>0&&d>=t)||box.length!==4||box[0]<0||box[1]<0||box[0]>=box[2]||box[1]>=box[3]||box[2]>v.w||box[3]>v.h)return alert("请填写复核人、数值和有效原框");Object.assign(row(),{depth:d,thickness:t,box:box.slice(),status:"确认",reviewer:n,note:$("note").value,sha:v.sha});sheet().reviewer=n;sheet().complete=false;save();let i=+$("row").value;if(i===sheet().rows.length-1){sheet().rows.push({depth:"",thickness:"",box:[],proxy:false,status:"待确认"});save()}loadRows(i+1)};
+$("confirm").onclick=()=>{const d=+$("depth").value,t=+$("thick").value,n=$("reviewer").value.trim(),v=source[current()];if(!n||!(d>0&&t>0&&d>=t)||box.length!==4||box[0]<0||box[1]<0||box[0]>=box[2]||box[1]>=box[3]||box[2]>v.w||box[3]>v.h)return alert("请填写复核人、数值和有效原框");Object.assign(row(),{depth:d,thickness:t,box:displayBox(box),status:"确认",reviewer:n,note:$("note").value,sha:v.sha});sheet().reviewer=n;sheet().complete=false;save();let i=+$("row").value;if(i===sheet().rows.length-1){sheet().rows.push({depth:"",thickness:"",box:[],proxy:false,status:"待确认"});save()}loadRows(i+1)};
 $("add").onclick=()=>{sheet().rows.push({depth:"",thickness:"",box:[],proxy:false,status:"待确认"});sheet().complete=false;save();loadRows(sheet().rows.length-1)};
 $("exclude").onclick=()=>{const n=$("reviewer").value.trim(),note=$("note").value.trim();if(!n||!note)return alert("填写复核人及排除原因");Object.assign(row(),{status:"排除",reviewer:n,note,sha:source[current()].sha});sheet().complete=false;save();loadRows(+$("row").value+1)};
 $("complete").onclick=()=>{const n=$("reviewer").value.trim();const pending=sheet().rows.filter(r=>r.status==="待确认"&&(r.proxy||r.depth!==""||r.thickness!==""||r.box.length));const confirmed=sheet().rows.filter(r=>r.status==="确认");if(!n||pending.length||!confirmed.length)return alert("仍有未处理的辅助行或没有确认记录");if(confirm("已检查整张图，确认所有实际分层均已标记？")){sheet().rows=sheet().rows.filter(r=>r.status!=="待确认");sheet().complete=true;sheet().reviewer=n;sheet().completedAt=new Date().toISOString();save();loadRows()}};
-$("download").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify({manifest_sha256:seal,files:state},null,2)]));a.download="blind-v2-review.json";a.click()};
+$("download").onclick=()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify({manifest_sha256:seal,files:state},null,2)]));a.download="blind-"+cohort+"-review.json";a.click()};
 $("restore").onchange=async e=>{const j=JSON.parse(await e.target.files[0].text());if(j.manifest_sha256!==seal)return alert("冻结清单不同");state=j.files;save();init()};
 init();
 </script></html>

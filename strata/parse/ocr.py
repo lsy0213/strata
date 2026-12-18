@@ -16,6 +16,9 @@ from strata.ingest import manifest, source
 from strata.validate.sequence import consistent,choose
 
 
+ALGORITHM = 'auto-header-v10'
+
+
 def pdf_pages(path, ocr):
     with pymupdf.open(path) as doc:
         for page in doc:
@@ -114,6 +117,82 @@ def header(im, ocr):
         raise ValueError("未识别出累深/层厚表头，需人工复核")
     _,_,rules,start,text = max(matches, key=lambda row:(row[0],row[1]))
     return rules,start,text
+
+
+def stacked_header(im, ocr):
+    """Find two adjacent labels whose first and last characters occupy separate rows."""
+    h, w = im.shape
+    matches = []
+    for y in range(0, min(h, int(w*.34)), 500):
+        area = im[y:y+800]
+        for x in range(0, w, 900):
+            piece = area[:, x:x+1200]
+            found, _ = ocr(cv2.cvtColor(piece, cv2.COLOR_GRAY2BGR), use_cls=False)
+            labels = []
+            for box, raw, confidence in found or []:
+                label = re.sub(r"\s+", "", raw)
+                if label not in ('深厚', '度度') or confidence < .65:
+                    continue
+                left, top = np.min(box, axis=0)
+                right, bottom = np.max(box, axis=0)
+                pitch = (right-left)/2
+                labels.append((label, x+left+pitch/2, x+right-pitch/2,
+                               y+(top+bottom)/2, y+bottom, pitch))
+            for label, x1, x2, y1, _, pitch in labels:
+                if label != '深厚' or pitch < 25:
+                    continue
+                for suffix, u1, u2, y2, bottom, _ in labels:
+                    if (suffix != '度度' or not .4*pitch < y2-y1 < 3*pitch
+                            or max(abs(x1-u1), abs(x2-u2)) > pitch*.25):
+                        continue
+                    lines = peaks(im[int(y1):min(h, int(bottom+pitch*4))],
+                                  x1-pitch*1.5, x2+pitch*1.5)
+                    # A real rule persists through both label rows and the body.
+                    # Glyph strokes can form peaks too, especially on clean digital exports.
+                    floor = max((strength for _,strength in lines),default=0)*.45
+                    boundaries = [z for z,strength in lines if strength>=floor]
+                    left = [z for z in boundaries if z < x1-pitch*.1]
+                    middle = [z for z in boundaries if x1+pitch*.1 < z < x2-pitch*.1]
+                    right = [z for z in boundaries if z > x2+pitch*.1]
+                    if not (left and middle and right):
+                        continue
+                    a,b,c = max(left), min(middle, key=lambda z: abs(z-(x1+x2)/2)), min(right)
+                    lo,hi = int(bottom),min(h,int(bottom+pitch*3))
+                    band = im[lo:hi,a+3:c-3]
+                    norm = cv2.divide(band, cv2.blur(band, (25,25)), scale=235)
+                    cuts = np.flatnonzero((norm<170).mean(axis=1) > .65)
+                    if len(cuts):
+                        start = lo+int(cuts[0])+3
+                        rules = grid(im[start:start+410],(a,b,c),(a,b,c))
+                        if rules is not None:
+                            matches.append((start,rules))
+        if matches:
+            start,rules = min(matches)
+            return rules,start,'深度 / 厚度（分行）'
+    raise ValueError('未找到分行的深度与厚度表头')
+
+
+def locate_header(im, ocr, templates):
+    try:
+        return im,header(im,ocr),0
+    except ValueError:
+        pass
+    if templates is not None:
+        try:
+            return im,template_header(im,ocr,templates()),0
+        except ValueError:
+            pass
+    turned = cv2.rotate(im, cv2.ROTATE_180)
+    try:
+        return turned,header(turned,ocr),180
+    except ValueError:
+        pass
+    for image, rotation in ((im,0),(turned,180)):
+        try:
+            return image,stacked_header(image,ocr),rotation
+        except ValueError:
+            pass
+    raise ValueError('无法定位累深与层厚表头，需人工复核')
 
 
 def header_features(im):
@@ -218,13 +297,8 @@ def read_cell(piece, ocr, enlarge=False):
 
 
 def read_rows(im, ocr, retry=True, templates=None):
+    im,(base,start,label),rotation = locate_header(im,ocr,templates)
     h,w = im.shape
-    try:
-        base,start,label = header(im,ocr)
-    except ValueError:
-        if templates is None:
-            raise
-        base,start,label = template_header(im,ocr,templates())
     rows,missing_bands = [],[]
     prior = base
     previous = 0
@@ -358,7 +432,10 @@ def read_rows(im, ocr, retry=True, templates=None):
         for i,gap in enumerate(gaps,1):
             if gap>median*4:
                 rows[i]["gap_warning"]="行距明显大于中位数，检查是否漏层"
-    return rows,dict(columns=base,start=start,header=label,unlocated_bands=missing_bands,supplementary=unresolved)
+    if not rows:
+        raise ValueError('找到表头但未获得分层数值，需人工复核')
+    return rows,dict(columns=base,start=start,header=label,rotation=rotation,
+                     image_size=[w,h],unlocated_bands=missing_bands,supplementary=unresolved)
 
 
 def main():
@@ -404,14 +481,14 @@ def main():
                 data,meta=read_rows(im,ocr,not args.no_retry,templates)
             except ValueError as exc:
                 failures.append(key)
-                (OUT/(key+'-failed.json')).write_text(json.dumps(dict(error=str(exc),algorithm='auto-header-v9',sha=f['sha256']),ensure_ascii=False),encoding='utf8')
+                (OUT/(key+'-failed.json')).write_text(json.dumps(dict(error=str(exc),algorithm=ALGORITHM,sha=f['sha256']),ensure_ascii=False),encoding='utf8')
                 print(key,str(exc),flush=True)
                 continue
         else:
             parser.error(f"{key} 不是支持的图像或 PDF")
         dest=OUT/(key+".json")
         temp=dest.with_suffix(".tmp")
-        temp.write_text(json.dumps(dict(sha=f["sha256"],rows=data,algorithm="auto-header-v9",
+        temp.write_text(json.dumps(dict(sha=f["sha256"],rows=data,algorithm=ALGORITHM,
             meta=meta,seconds=time.time()-t),ensure_ascii=False),encoding="utf8")
         temp.replace(dest)
         failed=OUT/(key+'-failed.json')
