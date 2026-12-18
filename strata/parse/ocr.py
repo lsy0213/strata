@@ -16,7 +16,7 @@ from strata.ingest import manifest, source
 from strata.validate.sequence import consistent,choose
 
 
-ALGORITHM = 'auto-header-v11'
+ALGORITHM = 'auto-header-v12'
 
 
 def pdf_pages(path, ocr):
@@ -56,12 +56,17 @@ def peaks(pic, left, right):
     return result
 
 
-def header(im, ocr):
+def header(im, ocr, tiled=False):
     h, w = im.shape
-    area = im[:min(h, int(w*.34))]
     matches = []
-    for offset in range(0, w, 1200):
-        piece = area[:, offset:offset+1500]
+    if tiled:
+        # With a wide crop the detector rescales faint characters below a readable size.
+        regions = ((x,y,950,480) for y in range(0,min(h,int(w*.4)),300)
+                   for x in range(0,w,650))
+    else:
+        regions = ((x,0,1500,min(h,int(w*.34))) for x in range(0,w,1200))
+    for offset,vertical,width_limit,height_limit in regions:
+        piece = im[vertical:vertical+height_limit,offset:offset+width_limit]
         found, _ = ocr(cv2.cvtColor(piece, cv2.COLOR_GRAY2BGR))
         for box, raw, confidence in found or []:
             text = re.sub(r"\s+", "", raw)
@@ -71,6 +76,8 @@ def header(im, ocr):
             points = np.asarray(box)
             left, top = points.min(axis=0)
             right, bottom = points.max(axis=0)
+            top += vertical
+            bottom += vertical
             width = (right-left)/len(text)
             x1 = offset + left + width*(match.start()+len(match[1])/2)
             x2 = x1 + width*(len(match[1])+len(match[2]))/2
@@ -116,7 +123,7 @@ def header(im, ocr):
     if not matches:
         raise ValueError("未识别出累深/层厚表头，需人工复核")
     _,_,rules,start,text = max(matches, key=lambda row:(row[0],row[1]))
-    return rules,start,text
+    return rules,start,'局部表头:'+text if tiled else text
 
 
 def stacked_header(im, ocr):
@@ -193,6 +200,10 @@ def locate_header(im, ocr, templates):
     for image, rotation in ((im,0),(turned,180)):
         try:
             return image,stacked_header(image,ocr),rotation
+        except ValueError:
+            pass
+        try:
+            return image,header(image,ocr,tiled=True),rotation
         except ValueError:
             pass
     raise ValueError('无法定位累深与层厚表头，需人工复核')

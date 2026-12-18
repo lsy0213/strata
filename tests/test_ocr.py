@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 from strata.parse import source_box
-from strata.parse.ocr import number, consistent, stacked_header
+from strata.parse.ocr import number, consistent, header, stacked_header
 
 
 class OCRTests(unittest.TestCase):
@@ -39,6 +39,22 @@ class OCRTests(unittest.TestCase):
         box = [270,240,520,300]
         self.assertEqual(source_box(box,metadata),[380,800,630,860])
         self.assertEqual(source_box(source_box(box,metadata),metadata),box)
+
+    def test_tiled_header_keeps_original_pixel_offsets(self):
+        image = np.full((1300,900),255,np.uint8)
+        image[320:1000,[300,410,490]] = 0
+        image[450,300:491] = 0
+        boxes = iter(([],[],[
+            ([[305,45],[590,45],[590,75],[305,75]],'累深层厚采长',.9),
+        ],[]))
+
+        def ocr(piece):
+            return next(boxes),None
+
+        rules,start,label = header(image,ocr,tiled=True)
+        self.assertEqual(rules,(300,410,490))
+        self.assertEqual(start,453)
+        self.assertIn('累深层厚',label)
 
 
 if __name__ == "__main__":
